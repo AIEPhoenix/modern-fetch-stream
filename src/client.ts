@@ -7,6 +7,7 @@ import {
 } from "./errors";
 import type {
   ErrorDecision,
+  EventSourceMessage,
   FetchEventSourceClose,
   FetchEventSourceInit,
   ResponseDecision,
@@ -20,6 +21,9 @@ import { setupVisibility } from "./visibility";
 
 /** Default reconnection delay (ms) when no server-sent `retry:` is present. */
 const DefaultRetryInterval = 1000;
+
+/** Largest delay representable by a signed 32-bit timer. */
+const MaxTimerDelay = 2_147_483_647;
 
 /** Header name used for SSE stream resumption across reconnections. */
 const LastEventId = "last-event-id";
@@ -243,7 +247,7 @@ export function fetchEventSource(
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
         requestCreate();
-      }, interval);
+      }, Math.min(interval, MaxTimerDelay));
     }
 
     /**
@@ -352,6 +356,7 @@ export function fetchEventSource(
     async function applyResponseDecision(
       response: Response,
       decision: NormalizedResponseDecision,
+      signal: AbortSignal,
     ) {
       if (decision.type === "accept") return true;
 
@@ -368,7 +373,7 @@ export function fetchEventSource(
       // Retry: the caller never sees this response, so release its body to
       // avoid leaking a connection on every reconnection attempt.
       await disposeResponse(response);
-      scheduleRetry(decision.retryAfter);
+      if (!signal.aborted) scheduleRetry(decision.retryAfter);
       return false;
     }
 
@@ -425,6 +430,12 @@ export function fetchEventSource(
 
       const controller = new AbortController();
       let response: Response | undefined;
+      let reader: ReadableStreamDefaultReader<EventSourceMessage> | undefined;
+      // A custom fetch may ignore the signal. Cancel whichever stream we own.
+      const cancelStream = () => {
+        const cancellation = reader ? reader.cancel() : response?.body?.cancel();
+        void cancellation?.catch(() => {});
+      };
       let keepResponse = false;
       isCreating = true;
       curRequestController = controller;
@@ -436,6 +447,7 @@ export function fetchEventSource(
 
       try {
         response = await fetch(input, {
+          ...(rest.body instanceof ReadableStream ? { duplex: "half" } : {}),
           ...rest,
           headers,
           signal: controller.signal,
@@ -445,6 +457,7 @@ export function fetchEventSource(
           await disposeResponse(response);
           return;
         }
+        controller.signal.addEventListener("abort", cancelStream, { once: true });
 
         // --- Phase 1: classify the HTTP response ---
         const responseDecision = normalizeResponseDecision(
@@ -464,7 +477,7 @@ export function fetchEventSource(
         }
 
         keepResponse = responseDecision.type === "fatal";
-        if (!(await applyResponseDecision(response, responseDecision))) {
+        if (!(await applyResponseDecision(response, responseDecision, controller.signal))) {
           return;
         }
 
@@ -501,11 +514,7 @@ export function fetchEventSource(
           );
 
         // --- Phase 3: consume SSE messages ---
-        const reader = eventStream.getReader();
-        // A custom fetch may not bind its response stream to the signal.
-        // Cancel directly even while an async message handler is pending.
-        const cancelReader = () => { void reader.cancel().catch(() => {}); };
-        controller.signal.addEventListener("abort", cancelReader, { once: true });
+        reader = eventStream.getReader();
         try {
           for (;;) {
             if (finished || controller.signal.aborted) break;
@@ -519,7 +528,7 @@ export function fetchEventSource(
             //                    if this is the first message.
             if (event.id !== undefined) {
               if (event.id) {
-                headers[LastEventId] = event.id;
+                headers[LastEventId] = encodeEventIdHeader(event.id);
                 receiveState = ReceiveState.RECEIVED;
               } else {
                 delete headers[LastEventId];
@@ -532,11 +541,11 @@ export function fetchEventSource(
             await onMessage?.(event);
           }
         } finally {
-          controller.signal.removeEventListener("abort", cancelReader);
           // Release buffered events and propagate cancellation upstream on
           // every exit, including a caller abort during an async onMessage.
           await reader.cancel().catch(() => {});
           reader.releaseLock();
+          reader = undefined;
         }
 
         // --- Phase 4: stream ended (EOF) ---
@@ -566,6 +575,7 @@ export function fetchEventSource(
           }
         }
       } finally {
+        controller.signal.removeEventListener("abort", cancelStream);
         // Only fatal HTTP responses transfer their body to the caller.
         if (!keepResponse) controller.abort();
         // Clear the controller reference if it still points to this attempt.
@@ -665,6 +675,16 @@ function normalizeRetryDecision(
 // ---------------------------------------------------------------------------
 // Utilities
 // ---------------------------------------------------------------------------
+
+/** Fetch header values are byte strings. Last-Event-ID carries UTF-8 bytes. */
+function encodeEventIdHeader(id: string): string {
+  if (!/[^\x00-\x7f]/.test(id)) return id;
+  let value = "";
+  for (const byte of new TextEncoder().encode(id)) {
+    value += String.fromCharCode(byte);
+  }
+  return value;
+}
 
 /**
  * Copy headers from a `HeadersInit` source into a mutable

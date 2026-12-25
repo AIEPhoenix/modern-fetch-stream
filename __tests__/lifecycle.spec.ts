@@ -48,14 +48,18 @@ describe("connection lifecycle boundaries", () => {
     })).resolves.toBeUndefined();
   });
 
-  it("cancels the body while an async message handler is still pending", async () => {
+  const phases = ["classifyResponse", "onOpen", "onMessage"] as const;
+  it.each(phases)("cancels the body while %s is still pending", async (phase) => {
     const controller = new AbortController();
     const cancel = vi.fn();
     let release!: () => void;
     let entered!: () => void;
     const started = new Promise<void>((resolve) => { entered = resolve; });
     const pending = new Promise<void>((resolve) => { release = resolve; });
-    const onMessage = vi.fn(async () => { entered(); await pending; });
+    const handler = vi.fn(async () => { entered(); await pending; });
+    const callbacks = phase === "classifyResponse"
+      ? { async classifyResponse() { await handler(); return "accept" as const; } }
+      : { [phase]: handler };
     const task = fetchEventSource("http://test", {
       signal: controller.signal,
       fetch: async () => new Response(new ReadableStream({
@@ -64,7 +68,7 @@ describe("connection lifecycle boundaries", () => {
         },
         cancel,
       }), { headers: { "content-type": "text/event-stream" } }),
-      onMessage,
+      ...callbacks,
     });
     try {
       await started;
@@ -75,7 +79,7 @@ describe("connection lifecycle boundaries", () => {
       release();
     }
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(onMessage).toHaveBeenCalledOnce();
+    expect(handler).toHaveBeenCalledOnce();
   });
 
   it("unblocks a pending read when a custom fetch ignores cancellation", async () => {

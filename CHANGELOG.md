@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Send server-provided resume IDs as UTF-8 header bytes, including when an ID contains non-ASCII characters.
+- Set `duplex: "half"` for explicit stream uploads so native fetch can send the first request.
+- Discard a pending response retry if the page hides while its body is being cancelled.
+- Cancel the response body during pending `classifyResponse` and `onOpen` callbacks even when a custom fetch ignores the abort signal.
+- Cap retry timers at 2,147,483,647 ms (about 24.9 days) so longer delays cannot overflow into immediate retries.
+
 ## [1.0.3] - 2026-10-08
 
 ### Fixed

@@ -886,6 +886,70 @@ describe("fetchEventSource", () => {
     }
   });
 
+  it("honors the new retry delay when visibility changes during response cleanup", async () => {
+    vi.useFakeTimers();
+    const mockDocument = installMockDocument();
+    const controller = new AbortController();
+    let finishCleanup!: () => void;
+    const first = new Response(new ReadableStream({
+      cancel: () => new Promise<void>(resolve => { finishCleanup = resolve; }),
+    }), { status: 429 });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(first)
+      .mockImplementationOnce(() => new Promise(resolve =>
+        setTimeout(() => resolve(new Response(null, { status: 503 })), 10)))
+      .mockResolvedValueOnce(mockSSEResponse([]));
+    try {
+      const task = fetchEventSource("http://test/sse", {
+        fetch,
+        signal: controller.signal,
+        classifyResponse(response) {
+          if (response.status === 429) return { retryAfter: 1 };
+          if (response.status === 503) return { retryAfter: 1000 };
+          return "accept";
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      mockDocument.setHidden(true);
+      mockDocument.dispatchVisibilityChange();
+      mockDocument.setHidden(false);
+      mockDocument.dispatchVisibilityChange();
+      finishCleanup();
+      await vi.advanceTimersByTimeAsync(1009);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await task;
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally {
+      controller.abort();
+      mockDocument.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps a server retry delay that exceeds the timer range", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(mockSSEResponse([sseChunk("retry: 2592000000", "data: first")]))
+      .mockResolvedValueOnce(mockSSEResponse([]));
+    try {
+      const task = fetchEventSource("http://test/sse", {
+        fetch,
+        signal: controller.signal,
+        onMessage() { throw new RetriableError(); },
+      });
+      await vi.advanceTimersByTimeAsync(2_147_483_646);
+      expect(fetch).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await task;
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      controller.abort();
+      vi.useRealTimers();
+    }
+  });
+
   it("retries when onClose throws a RetriableError", async () => {
     vi.useFakeTimers();
     let callCount = 0;

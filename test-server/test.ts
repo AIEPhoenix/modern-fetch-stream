@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   EventStreamContentType,
+  type FetchEventSourceClose,
   FetchEventSourceCloseReason,
   FetchEventSourceDecision,
   ResponseError,
@@ -249,6 +250,7 @@ async function main() {
       const session = randomUUID()
       const messages: string[] = []
       let attempts = 0
+      let firstClose: FetchEventSourceClose | undefined
 
       await fetchEventSource(`${baseUrl}/break-after-3?session=${session}&total=5`, {
         onOpen() {
@@ -259,14 +261,15 @@ async function main() {
         },
         onClose(close) {
           if (attempts < 2) {
-            assert(close.reason === FetchEventSourceCloseReason.Eof, `unexpected close reason during reconnect: ${close.reason}`)
-            assert(close.receiveState === ReceiveState.RECEIVED, `unexpected receive state during reconnect: ${close.receiveState}`)
+            firstClose = close
             throw new RetriableError('retry to resume stream', 50)
           }
         },
       })
 
       assert(attempts === 2, `expected 2 attempts, got ${attempts}`)
+      assert(firstClose?.reason === FetchEventSourceCloseReason.Eof, `unexpected close reason during reconnect: ${firstClose?.reason}`)
+      assert(firstClose.receiveState === ReceiveState.RECEIVED, `unexpected receive state during reconnect: ${firstClose.receiveState}`)
       assert(messages.join(',') === 'item 0,item 1,item 2,item 3,item 4', 'resume sequence mismatch')
     })
 
@@ -274,6 +277,7 @@ async function main() {
       const session = randomUUID()
       const openTimes: number[] = []
       const messages: string[] = []
+      let firstClose: FetchEventSourceClose | undefined
 
       await fetchEventSource(`${baseUrl}/retry-then-break?session=${session}&retry=250&total=3`, {
         onOpen() {
@@ -284,14 +288,15 @@ async function main() {
         },
         onClose(close) {
           if (openTimes.length < 2) {
-            assert(close.reason === FetchEventSourceCloseReason.Eof, `unexpected close reason during hinted reconnect: ${close.reason}`)
-            assert(close.receiveState === ReceiveState.RECEIVED, `unexpected receive state during hinted reconnect: ${close.receiveState}`)
+            firstClose = close
             throw new RetriableError('retry using server hint')
           }
         },
       })
 
       assert(openTimes.length === 2, `expected 2 opens, got ${openTimes.length}`)
+      assert(firstClose?.reason === FetchEventSourceCloseReason.Eof, `unexpected close reason during hinted reconnect: ${firstClose?.reason}`)
+      assert(firstClose.receiveState === ReceiveState.RECEIVED, `unexpected receive state during hinted reconnect: ${firstClose.receiveState}`)
       assert(openTimes[1] - openTimes[0] >= 200, `retry hint was not respected: ${openTimes[1] - openTimes[0]}ms`)
       assert(messages.join(',') === 'before retry hint break,after retry 1,after retry 2', 'retry sequence mismatch')
     })
