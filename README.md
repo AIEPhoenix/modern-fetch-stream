@@ -8,7 +8,7 @@
 
 A fetch-based Server-Sent Events (SSE) client with POST support, custom headers, configurable retries, and `last-event-id` tracking. Parsing is handled by [`eventsource-parser`](https://github.com/rexxars/eventsource-parser).
 
-> This README describes version 1.0.3. See the [changelog](https://github.com/AIEPhoenix/modern-fetch-stream/blob/main/CHANGELOG.md#103---2026-10-08) for the fixes and additions in this release.
+> This README describes version 1.0.4. See the [changelog](https://github.com/AIEPhoenix/modern-fetch-stream/blob/main/CHANGELOG.md#104---2026-12-26) for the fixes in this release.
 
 ## Install
 
@@ -20,7 +20,7 @@ The package provides ESM and CommonJS entry points with TypeScript declarations.
 
 ### Runtime requirements
 
-The client uses the Fetch and Web Streams APIs: `fetch`, `Request`, `Headers`, `AbortController`, `ReadableStream`, `TransformStream`, and `TextDecoderStream`. A custom `fetch` must return a compatible `Response` with a Web `ReadableStream` body; providing `fetch` alone does not supply the other globals.
+The client uses `fetch`, `Request`, `Headers`, `AbortController`, `ReadableStream`, `TransformStream`, and `TextDecoderStream`. Non-ASCII resume IDs also use `TextEncoder`. A custom `fetch` must return a compatible `Response` with a Web `ReadableStream` body.
 
 CI covers Node.js 18, 20, 22, and 24. Browsers, Bun, and Deno need the same APIs; they are not currently covered by the CI matrix. The examples below use browser-relative URLs. In Node.js, use an absolute URL such as `http://localhost:3000/api/stream`.
 
@@ -124,7 +124,7 @@ FetchEventSourceCloseReason.Aborted // 'aborted': caller cancelled
 
 `ErrorDecision` is `'retry' | 'fatal' | { retryAfter: number }`. `ResponseDecision` also allows `'accept'`.
 
-`retryAfter` is a finite, non-negative number of milliseconds; `0` schedules a retry without an added delay. It overrides only the next retry, without changing the remembered server interval. Keep delays within the host runtime's timer range.
+`retryAfter` is a finite, non-negative number of milliseconds. A value of `0` schedules a retry without an added delay. It overrides only the next retry. The client caps both explicit and server-sent retry delays at 2,147,483,647 ms (about 24.9 days).
 
 ### ReceiveState
 
@@ -296,7 +296,7 @@ A `{ retryAfter }` decision or `RetriableError` delay overrides the next retry o
 
 The client updates the `last-event-id` header from messages delivered by the parser:
 
-- A non-empty `id` replaces the stored value.
+- A non-empty `id` replaces the stored value. On reconnect, the header carries its UTF-8 bytes.
 - An empty `id` clears it.
 - A message without an `id` leaves the stored value unchanged.
 
@@ -316,7 +316,7 @@ await fetchEventSource('/api/stream', {
 })
 ```
 
-An inherited `Request` body or an explicit `ReadableStream` is a one-shot input. The first attempt is supported; a later attempt, including one triggered by a visibility pause, rejects with `FatalError` before sending again. This rejection bypasses `classifyError`. An explicit reusable `init.body` can replace the inherited body and allow retries.
+An inherited `Request` body or an explicit `ReadableStream` is a one-shot input. For an explicit stream, the client sets `duplex: 'half'` on the first attempt. Chromium rejects streaming uploads over HTTP/1.1, so use a string, `Blob`, or byte buffer for those endpoints. A later attempt to send a one-shot body, including one triggered by a visibility pause, rejects with `FatalError` before sending again. This rejection bypasses `classifyError`. An explicit reusable `init.body` can replace the inherited body and allow retries.
 
 The client does not buffer or clone streaming uploads and does not accept a request factory. For a fresh stream on every attempt, manage separate calls in application code. Set `openWhenHidden: true` if a one-shot request should continue while the page is hidden.
 

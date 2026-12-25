@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-26
+
 ### Fixed
 
 - Send server-provided resume IDs as UTF-8 header bytes, including when an ID contains non-ASCII characters.
